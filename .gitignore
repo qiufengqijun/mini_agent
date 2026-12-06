@@ -3,6 +3,7 @@ out/
 test/
 
 # 运行时状态：第一次写才生成（persona 写记忆、todo 写清单、--weixin 扫码），出厂没有这些文件
+conf/config.local.yaml
 conf/MEMORY.md
 conf/USER.md
 conf/TODO.json

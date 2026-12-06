@@ -17,7 +17,22 @@ _WAIT: dict[str, "_Wait"] = {}  # 微信号 → 正在等回复的那条审批�
 _LAST = ""  # 上一个说话的号：换号等于换会话，已批的类别不能跟着人走
 _LOOP: asyncio.AbstractEventLoop | None = None  # 后台线程里那个循环，主线程发消息都投给它
 
-CHATS = config.CONF / "weixin_chats.json"  # 微信号 → 会话文件名，保证同一个人接着聊还是同一个文件
+CHATS = config.CONF / "weixin_chats.json"  # 微信号 → 当前会话与该号的会话列表
+SESSION_COMMANDS = {"/new", "/sessions", "/resume"}
+HELP = """微信助手帮助
+
+/help  查看此菜单
+/new  新建并切换会话
+/sessions  列出本微信号的会话
+/resume <ID>  切回指定会话
+
+也可以直接发送文字，例如：
+• 列出已安装的技能
+• 查看当前待办
+• 列出定时任务
+• 查看已保存的笔记
+
+收到工具审批时，回复 y 同意，回复 n 拒绝。"""
 
 
 def _show(url: str) -> None:
@@ -45,13 +60,52 @@ def _fresh(seen: dict, key: str) -> bool:
     return True
 
 
+def _chat_state(chats: dict, user: str) -> dict:
+    state = chats.get(user)
+    if isinstance(state, str):  # 兼容旧版微信号到单个文件名的映射
+        return {"active": state, "sessions": [state]}
+    return state or {"active": "", "sessions": []}
+
+
+def _set_session(chats: dict, user: str, filename: str, sessions: list[str]) -> Path:
+    state = {"active": filename, "sessions": sessions}
+    config.dump(CHATS, {"chats": {**chats, user: state}})
+    chats[user] = state
+    path = config.SESSIONS / filename
+    log(f"会话文件: {path}")
+    return path
+
+
 def _session_for(chats: dict, user: str) -> Path:
-    """一个微信号固定一个会话文件，接着问才有上文。"""
-    if user not in chats:  # 光看文件 exists() 会在首条消息落盘前重复发新名字
-        chats[user] = session.new_file().name
-        config.dump(CHATS, {"chats": chats})  # 新映射立刻落盘，进程挂了下次还能接上
-        log(f"会话文件: {config.SESSIONS / chats[user]}")
-    return config.SESSIONS / chats[user]
+    state = _chat_state(chats, user)
+    if state["active"]:
+        return config.SESSIONS / state["active"]
+    filename = session.new_file().name
+    return _set_session(chats, user, filename, [filename])
+
+
+def _session_command(chats: dict, user: str, command: str, arg: str) -> str:
+    state = _chat_state(chats, user)
+    sessions = state["sessions"]
+    if command == "/sessions":
+        if not sessions:
+            return "还没有会话。发送 /new 新建，或直接开始聊天。"
+        rows = [f'{Path(name).stem}{"（当前）" if name == state["active"] else ""}'
+                for name in reversed(sessions)]
+        return "会话列表\n" + "\n".join(rows) + "\n\n发送 /resume <ID> 切换。"
+
+    if command == "/new":
+        filename = session.new_file().name
+        sessions = [*sessions, filename]
+    else:
+        if not arg:
+            return "用法：/resume <ID>。发送 /sessions 查看会话 ID。"
+        filename = f"{arg}.jsonl"
+        if filename not in sessions:
+            return "找不到这个会话。发送 /sessions 查看本微信号的会话。"
+    path = _set_session(chats, user, filename, sessions)
+    gate.clear()
+    return f"当前会话：{path.stem}"
 
 
 def _send(bot: WeChatBot, user: str, text: str) -> None:
@@ -110,9 +164,14 @@ def _handle(bot: WeChatBot, chats: dict, msg, seen: dict) -> None:
         _send(bot, user, "（这边只认文字，图片/语音/文件先不支持）")
         return
     text = msg.text.strip()
+    command, *args = text.split(maxsplit=1)
+    if command in SESSION_COMMANDS:
+        _send(bot, user, _session_command(chats, user, command, args[0] if args else ""))
+        return
 
-    if msg.quoted_message and msg.quoted_message.text:  # 引用要带上被引的原文，否则"[引用]"三个字等于没说
-        text = f"[引用 {msg.quoted_message.text}] {text}"
+    quoted = (msg.quoted_message.text or "").strip() if msg.quoted_message else ""
+    if quoted and quoted not in ("/help", HELP):
+        text = f"[引用 {quoted}] {text}"
     _switch(user)
     path = _session_for(chats, user)  # 新号的第一条：会话文件先亮出来，再打问句
     log(text, label="user")  # 问答走 stdout、系统提示走 stderr
@@ -152,13 +211,29 @@ async def _run(bot: WeChatBot) -> None:
 
 def serve() -> int:
     """常驻：没凭据先扫码 → 长轮询 → 每条消息跑一轮 → 回文本。Ctrl+C 退出。"""
-    chats = json.loads(CHATS.read_text(encoding="utf-8"))["chats"] if CHATS.exists() else {}  # 微信号 → 会话文件名；没聊过就是空 dict
+    chats = json.loads(CHATS.read_text(encoding="utf-8"))["chats"] if CHATS.exists() else {}
     seen, inbox = {}, queue.Queue()
+    seen_commands = {}
     boom: list[BaseException] = []  # 后台线程的异常，交给主线程原样抛（栈才打得完整、退出码才是 1）
     bot = WeChatBot(cred_path=str(config.CONF / "weixin_auth.json"), on_qr_url=_show, on_scanned=lambda: print("已扫码，在手机上点确认", flush=True), on_expired=lambda: print("二维码过期，换一张", flush=True))
 
     @bot.on_message
     async def _on(msg) -> None:
+        if msg.user_id == bot.get_credentials().account_id:
+            return
+        text = (msg.text or "").strip() if msg.type == "text" else ""
+        command = text.split(maxsplit=1)[0] if text else ""
+        if text == "/help" or command in SESSION_COMMANDS:
+            mid = str(msg.raw.get("message_id") or "")
+            if mid and not _fresh(seen_commands, mid):
+                return
+            if text == "/help":
+                await bot.reply(msg, HELP)
+            elif msg.user_id in _WAIT:
+                await bot.reply(msg, "请先回答当前的审批或提问，再管理会话。")
+            else:
+                inbox.put(msg)
+            return
         if _answer(msg):  # 审批 / 提问的回复：叫醒主线程，别当新问题再跑一轮
             return
         inbox.put(msg)  # 先排队，主线程一条一条取：串行，不会交叉写同一个会话文件

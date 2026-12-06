@@ -17,8 +17,20 @@ def ensure_dirs() -> None:
 
 
 def load() -> dict[str, dict]:
-    """每次现读不缓存，改完立刻生效。config.yaml 里有密钥，永不打印。"""
-    return yaml.safe_load((CONF / "config.yaml").read_text(encoding="utf-8"))
+    """读取默认配置，按段合并可选的本地配置。"""
+    settings = yaml.safe_load((CONF / "config.yaml").read_text(encoding="utf-8"))
+    local = CONF / "config.local.yaml"
+    try:
+        overrides = yaml.safe_load(local.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return settings
+    if overrides is None:
+        return settings
+    if not isinstance(overrides, dict) or any(not isinstance(values, dict) for values in overrides.values()):
+        raise ValueError("config.local.yaml 必须按段配置，每段包含键值对")
+    for section, values in overrides.items():
+        settings.setdefault(section, {}).update(values)
+    return settings
 
 
 def get(key: str):

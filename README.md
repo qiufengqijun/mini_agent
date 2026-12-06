@@ -13,7 +13,7 @@
 | 技能渐进式披露 | 只进索引「名字: 描述」，正文与附带文件按需读 | system 从哪来 |
 | 多轮对话 | 一次会话一个 jsonl，`--resume` / `/resume` 随时接上，历史每轮从文件读 | 会话文件 |
 | 定时任务 | `--cron` 每 10 秒扫 `jobs.json`，改文件不用重启 | 常驻入口与工作进程 |
-| 微信聊天 | `--weixin` 扫码登录，一个微信号固定一个会话文件 | 常驻入口与工作进程 |
+| 微信聊天 | `--weixin` 扫码登录，每个微信号可切换多个会话 | 常驻入口与工作进程 |
 | 上下文自动压缩 | 超窗口 0.8 触发，头 3 尾 10 保护，被顶掉的原文留档 | 压到线了怎么办 |
 | 工具调用兜底 | 只有一个调用出口：未知工具、坏参数、工具异常、超长结果都降级成一行文本 | 工具怎么被调 |
 | 个性化记忆 | 每轮读两份记忆；写入落盘，下一轮就进 system | system 从哪来 |
@@ -25,7 +25,7 @@
     # 安装依赖 Python 3.10+
     python -m pip install -r mini_agent/requirements.txt
 
-`conf/config.yaml` 整份照抄着用，只改 `model` 段（`base_url` / `api_key` / `default`）：
+新建 `conf/config.local.yaml`，填入本机的模型配置。这个文件已加入 `.gitignore`，其中的字段会覆盖 `conf/config.yaml` 的默认值。建议将本地文件权限设为 `600`。
 
     model:
       base_url: http://xxx/v1
@@ -43,6 +43,8 @@
 | `python main.py --resume <id>` | 带问句 = 在那个会话里跑一轮；不带问句 = 进多轮并先回放历史 |
 | `python main.py --cron` | 常驻：每 10 秒扫 `conf/jobs.json`，到期的任务跑一轮 |
 | `python main.py --weixin` | 常驻：个人微信 bot，扫码登录后私信即对话 |
+
+在微信私信发送 `/help` 查看帮助，`/new` 新建并切换会话，`/sessions` 列出自己的会话，`/resume <ID>` 切回指定会话。命令和回复均不写入会话历史，等待工具审批时仍可查看帮助。
 
 **看一眼就退**（不进会话）：
 
@@ -91,7 +93,7 @@ mini_agent/
 │   ├── USER.md            用户画像（出厂没有；第一次 persona 写 target=user 时生成）
 │   ├── TODO.json          待办（出厂没有；第一次 todo 写时生成）
 │   ├── weixin_auth.json   微信登录态（出厂没有；--weixin 扫码成功后由 SDK 写）
-│   └── weixin_chats.json  谁对应哪份会话（出厂没有；那个号的第一条消息进来时写）
+│   └── weixin_chats.json  每个微信号的会话列表及当前会话
 ├── skills/          <名字>/SKILL.md；自带一个 mini-agent-usage（跑法与状态文件位置）
 ├── sessions/        会话 jsonl（出厂没有；第一个会话落到这里时建目录）
 └── out/             运行时产物：cron 日志、后台进程日志、超长工具结果全文（出厂没有；入口启动时建目录）
@@ -179,7 +181,7 @@ mini_agent/
 ### 常驻入口与工作进程
 
 - 定时：每 10 秒扫 `jobs.json`，先写「上次」再跑；会话用临时文件，答案追加到 `out/<名字>.log`；任务串行。
-- 微信：SDK 管扫码和长轮询，一个号固定一个文件；300 秒内去重；agent 在主线程、收发在后台；审批发手机，回 y 放行，不回死等。
+- 微信：SDK 管扫码和长轮询，每个号可管理多份会话文件；300 秒内去重；agent 在主线程、收发在后台；审批发手机，回 y 放行，不回死等。
 - MCP：`conf/mcp.json`，只支持 stdio，启动连一次、改完要重启；工具名带服务器前缀，调用 120 秒超时。
 - execute_code：独立进程，一行一 JSON；变量保到重置，120 秒没回就杀掉重起。
 
