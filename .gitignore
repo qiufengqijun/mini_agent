@@ -16,8 +16,5 @@ sessions/
 __pycache__/
 *.pyc
 
-# pack.py 打出来的整包快照
-mini_agent.md
-
-# 打包脚本本体
-pack.py
+# 技能：本地积累，不进版本库
+skills/

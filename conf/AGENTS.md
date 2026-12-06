@@ -21,7 +21,7 @@
 - 参数只认 `conf/config.yaml`（`model` / `agent` / `context` / `approval` / `limits`），取用走 `config.get("段.键")`：模型看见什么、能跑多久、一次写多长都在这里，代码不留默认值、不做启动校验，缺项和写错在用到它的地方直接报错。工具内部的实现常量（子进程超时、轮询间隔、落盘保留份数）留在各模块顶部，一个数只写一处。
 - 兜底只有一处：`registry.call` 把工具抛的异常转成一行文本交给模型；别处只包已知会失败的调用（子进程超时、API 失败、语法检查、入口循环），不写通用 `try/except`。
 - 进 system 的 md 五处：`conf/SOUL.md`（身份）、`conf/RULES.md`（工具约定 + 执行纪律）、`conf/AGENTS.md`（本文件，整篇）、`conf/MEMORY.md`（笔记）、`conf/USER.md`（画像）；技能只进名字和描述。`conf/COMPACT.md` 是压缩用的模板，不进 system。`SOUL.md` 出厂带一份默认人设，改它下一轮生效；`MEMORY.md` / `USER.md` 出厂没有这两个文件（当空库算），走 `persona`（`target=memory` / `user`）或直接写文件，第一次写才生成。
-- 版本库：代码、`conf/` 的 md/yaml/json、`skills/` 全提交；被挡的是运行时状态——`conf/MEMORY.md`、`conf/USER.md`、`conf/TODO.json`（第一次写才生成）、`conf/weixin_auth.json`（登录态）、`conf/weixin_chats.json`、`conf/.state.lock`、`conf/.*.tmp`、`sessions/`、整个 `out/` 和 `test/`（一次性测试）。`config.yaml` 带 api_key，仓库别挂远端。
+- 版本库：代码、`conf/` 的 md/yaml/json 全提交；被挡的是运行时状态——`conf/MEMORY.md`、`conf/USER.md`、`conf/TODO.json`（第一次写才生成）、`conf/weixin_auth.json`（登录态）、`conf/weixin_chats.json`、`conf/.state.lock`、`conf/.*.tmp`、`sessions/`、整个 `out/` 和 `test/`（一次性测试）。`skills/` 也不进库：技能是本地积累，跟具体机器绑定。`config.yaml` 带 api_key，仓库别挂远端。
 - system prompt 每轮按 `conf/` 现状重拼，改完下一轮就生效（代价是前缀每轮可能变，prefix cache 不稳定）；压缩只有 `context.compact()` 一处。
 
 ## 验证

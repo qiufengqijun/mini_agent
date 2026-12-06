@@ -1,4 +1,4 @@
-"""终端输出：一个 log，label 给了走 stdout 加 [label] 前缀（对话回显），不给走 stderr（系统提示）；同一把锁防两行交错；超长工具结果落盘。"""
+"""终端输出：一个 log。给了 label 走 stdout 加 [label]（对话），不给走 stderr（系统话）；一把锁防两行交错；超长结果存文件。"""
 
 import os, sys, threading, time
 from itertools import count
@@ -10,8 +10,7 @@ _SPILL = count(1)
 
 
 def tty() -> bool:
-    """有没有人守终端：stdin 被关（pythonw、<&-）时 sys.stdin 是 None，不能直接 isatty()。
-
+    """有没有人守着终端：stdin 被关时 sys.stdin 是 None，不能直接 isatty()。
     审批能不能 input() 问、读问句要不要打提示符，都看这一个判据。
     """
     return bool(sys.stdin and sys.stdin.isatty())
@@ -19,7 +18,6 @@ def tty() -> bool:
 
 def log(*args, label: str | None = None) -> None:
     """label 给了 = 对话回显（stdout，[label] 前缀）；不给 = 系统提示（stderr）。
-
     分流是为了重定向：`> answer.txt` 只捞对话正文，`2>/dev/null` 只静音系统提示。
     """
 
@@ -27,10 +25,9 @@ def log(*args, label: str | None = None) -> None:
         if label is None:
             print(*args, file=sys.stderr, flush=True)
             return
-        text = " ".join(str(a) for a in args)
-        blanks = len(text) - len(text.lstrip("\n"))  # 正文开头写了 \n：空行排在 [label] 前面，否则标签单独占一行
-        print("\n" * max(blanks, label == "user"), end="", flush=True)  # [user] 没写 \n 也空一行，问答分段
-        print(f"[{label}] {text[blanks:]}", flush=True)
+        text = " ".join(str(a) for a in args).strip("\n")  # 正文两头的 \n 吃掉：模型常以 \n\n 开头/结尾，原样打会多出空行
+        print("\n" if label == "user" else "", end="", flush=True)  # [user] 前空一行，问答分段
+        print(f"[{label}] {text}", flush=True)
 
 
 def _short(v) -> str:
@@ -64,21 +61,19 @@ LABELS = {
 
 def tool(name: str, args: dict) -> str:
     """[tool] 行：工具名 + 人话参数（读哪个文件、搜什么词、改哪个文件…）；没登记的取第一个字符串参数。"""
-    args = args if isinstance(args, dict) else {}
     fn = LABELS.get(name)
-    if fn:
-        return f"{name} {fn(args)}".strip()
+
+    if fn: return f"{name} {fn(args)}".strip()
     first = next((_short(v) for v in args.values() if isinstance(v, str) and v.strip()), "")
     return f"{name} {first}".strip()
 
 
 def clip(text) -> str:
-    """超长结果落盘：留头尾两截（最后的报错、退出码都在尾巴上）+ 全文路径。"""
+    """超长结果存文件：留头尾两截（报错、退出码在尾巴上），再给全文路径。"""
     s = str(text)
     limit = config.get("limits.tool_result_chars")
 
-    if len(s) <= limit:
-        return s
+    if len(s) <= limit: return s
     config.ensure_dirs()
     n = next(_SPILL)  # 几个工具同一毫秒截断：计数器 + pid 保证文件名不撞
     f = config.OUT / f"spill_{int(time.time() * 1000)}_{os.getpid()}_{n}.txt"
@@ -90,4 +85,5 @@ def clip(text) -> str:
         except OSError:  # 别的实例正开着这份（Windows），留到下次清
             pass
     tail = min(limit * 3 // 10, 3000)  # 尾巴留三成、最多 3000 字：够看见最后的报错和 [exit N]
-    return f"{s[:limit - tail]}\n[截断：中间略过 {len(s) - limit} 字符，全文 {f.relative_to(config.ROOT)}]\n{s[-tail:]}"
+    shown = f.relative_to(config.ROOT) if f.is_relative_to(config.ROOT) else f  # paths.out 指到包外时（改过配置）照给绝对路径
+    return f"{s[:limit - tail]}\n[截断：中间略过 {len(s) - limit} 字符，全文 {shown}]\n{s[-tail:]}"

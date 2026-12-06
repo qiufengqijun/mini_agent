@@ -1,4 +1,4 @@
-"""工作目录与参数：路径常量、config.yaml 取值、conf/ 下 json 的读写、原子写。"""
+"""路径、配置取值、conf/ 下 json 的读写。"""
 
 import json, os
 from pathlib import Path
@@ -12,8 +12,8 @@ SESSIONS = Path(os.environ.get("MINI_SESSIONS") or ROOT / "sessions")  # 子代�
 
 def ensure_dirs() -> None:
     """首次运行时把四个目录建出来。"""
-    for d in (CONF, OUT, SKILLS, SESSIONS):
-        d.mkdir(parents=True, exist_ok=True)
+
+    for d in (CONF, OUT, SKILLS, SESSIONS): d.mkdir(parents=True, exist_ok=True)
 
 
 def load() -> dict[str, dict]:
@@ -28,7 +28,7 @@ def get(key: str):
 
 
 def save(path, text: str) -> None:
-    """先写独占名的 .tmp 再换名：崩在中间不会留下半份（JSON 半份等于整份作废），两个进程同时写也不抢同一个临时文件。"""
+    """先写 .tmp 再改名：半路崩了不留半个文件，两个进程同时写也不抢。"""
     p = Path(path)
     tmp = p.with_name(f".{os.getpid()}.{p.name}.tmp")
     tmp.write_text(text, encoding="utf-8", newline="\n")
@@ -36,13 +36,14 @@ def save(path, text: str) -> None:
 
 
 def dump(path, obj) -> None:
-    """json 落盘统一格式：缩进 2、中文不转义、末尾换行。"""
+    """json 统一写法：缩进 2、中文原样、末尾换行。"""
     save(path, json.dumps(obj, ensure_ascii=False, indent=2) + "\n")
 
 
 def jobs(rows: list | None = None) -> list:
     """conf/jobs.json：定时进程和 cronjob 工具共用这一份；给了 rows 就整份覆盖。"""
     path = CONF / "jobs.json"
+
     if rows is not None:
         dump(path, rows)
         return rows

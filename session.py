@@ -1,8 +1,7 @@
-"""会话落盘与恢复：一次会话一个 jsonl（首行 meta，第二行 system，第三行 tools），能原样重放。
+"""会话存盘与恢复：一次会话一个 jsonl（头三行 meta / system / tools），能原样重看。
 meta 记 model；tools 那行同样是一条 msg（role 是 tools），content 就是当时原样发给模型的 tools[]，load() 摘进 info["tools"]，不混进对话。
-
 每行都带 type（记录类型 meta/msg）和 time（`2026-12-02 16:47:12`，一眼能看出隔了几天）；用量跟在 assistant 行上，
-一轮总账 = 各步相加。system 那行是开局拼的快照，压缩回写时刷成当时那份（每轮实际用的提示词由 loop 重拼），
+一轮总账 = 各步相加。system 那行是开局时拼的，压缩回写时换成当时那份（每轮实际用的提示词由 loop 重拼），
 load() 把它摘进 info["system"]，不进 messages。
 文件按「头 | 中段原文 | 摘要 | 尾」排：被压缩掉的原文就地留着、加 archived 字段，
 load() 跳过这些存档行——上下文里由摘要顶上。
@@ -15,8 +14,8 @@ from . import config
 from .ui import log
 
 ARCHIVED = "archived"  # 存档行标记：被摘要顶掉的原文，留档不进上下文
-_MINTED: set[Path] = set()  # 本进程发出去的文件名；文件第一次落盘才存在，只看 exists() 会重发同一个名字
-CURRENT: Path | None = None  # 本进程最近写的会话文件；tools/state.py 的 session_search 靠它跳过末尾那句刚问的话
+_MINTED: set[Path] = set()  # 本进程发出去的文件名；文件要等第一次写才存在，只看 exists() 会重发同一个名字
+CURRENT: Path | None = None  # 本进程最近写的会话文件；state.py 靠它跳过刚问的那句
 
 
 def new_file():
@@ -33,7 +32,7 @@ def new_file():
 
 
 def append(path, type_: str = "msg", **record) -> None:
-    """追加一行；值为 None 的键不落盘（null 的 tool_calls 接口不认）。"""
+    """追加一行；值为 None 的键不写（接口不认 null 的 tool_calls）。"""
     global CURRENT
     path = CURRENT = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -49,47 +48,42 @@ def archived(r: dict) -> bool:
 
 
 def live(r: dict) -> bool:
-    """这行算不算对话：load / rewrite / 回放共用这一个判据，活行序号才对得上内存里的 messages。"""
+    """这行算不算对话：load / rewrite / 重看都用这一个判断，正常行的序号才和内存对得上。"""
     return not archived(r) and r.get("type", "msg") == "msg" and r.get("role") not in (None, "system", "tools") and r.get("content") is not None
 
 
-def rewrite(path, system: str, msgs: list[dict], head: int) -> None:
+def rewrite(path, system: str, msgs: list[dict], head: int, tail: int) -> None:
     """压缩后整段回写，文件按「头 | 中段原文 | 摘要 | 尾」排。
-
     活行照抄盘上那几条——time 和字段顺序一个字不动；msgs 只用它第 head 条，也就是摘要。
     中段原文就地留档、加 archived 标记，位置不动，翻开就是从头到尾的完整对话。
+    tail 是压缩后尾巴的条数（compact 给的）：盘上活行减它就是被压掉的条数。
     """
     path = Path(path)
     tmp = path.with_name(path.name + ".tmp")
     meta, sysrow, toolsrow, recs = {}, {}, {}, []
 
     for _, _, r in lines(path):
-        if r.get("type") == "meta":
-            meta = r
-        elif r.get("role") == "system":
-            sysrow = r
-        elif r.get("role") == "tools":
-            toolsrow = r  # 单独拿出来写在头部：落到下面会被当残行，位置就不在三行了
-        else:  # 残行（手改过、别的工具写的）原样留着，别让压缩当场崩
+        if r.get("type") == "meta": meta = r
+        elif r.get("role") == "system": sysrow = r
+        elif r.get("role") == "tools": toolsrow = r  # 单独写在头部：混到下面会被当坏行，就不在头三行里了
+        else:  # 坏行（手改过、别的工具写的）原样留着，别让压缩当场炸
             recs.append(r)
-
     alive = [r for r in recs if live(r)]
-    # 尾巴条数没变：它前面那几条就是被顶掉的；盘上活行比内存少（手改过）时归 0，摘要落到末尾
-    cut = max(0, len(alive) - (len(msgs) - head - 1))
+
+    # 盘上正常行比内存少（手改过）就归 0，摘要放末尾
+    cut = max(0, len(alive) - tail)
     stamp = time.strftime("%Y-%m-%d %H:%M:%S")
     summary = {"type": "msg", "time": stamp, **msgs[head]}
     body, i = [], 0
 
     for r in recs:
-        if not live(r):  # 先前压掉的原文、手改过的残行：原样留着；残行不占活行序号，占了摘要就插错位置
+        if not live(r):  # 先前压掉的原文、改过的坏行：原样留着；坏行不占正常行序号，占了摘要就插错位置
             body.append(r)
             continue
-        if i == cut:
-            body.append(summary)  # 摘要紧挨着尾巴第一条
+        if i == cut: body.append(summary)  # 摘要紧挨着尾巴第一条
         body.append({**r, ARCHIVED: True} if head <= i < cut else r)  # 中段就地转成存档行，不进上下文
         i += 1
-    if cut >= len(alive):
-        body.append(summary)
+    if cut >= len(alive): body.append(summary)
 
     try:
         with tmp.open("w", encoding="utf-8", newline="\n") as fp:
@@ -98,10 +92,10 @@ def rewrite(path, system: str, msgs: list[dict], head: int) -> None:
             meta_row.update({k: v for k, v in meta.items() if k not in meta_row})  # 首行其余字段（老会话里 tools 还在首行）原样带过去：压缩不是重开会话
             fp.write(json.dumps(meta_row, ensure_ascii=False) + "\n")
             fp.write(json.dumps({"type": "msg", "time": sysrow.get("time", stamp), "role": "system", "content": system}, ensure_ascii=False) + "\n")
-            if toolsrow:
-                fp.write(json.dumps(toolsrow, ensure_ascii=False) + "\n")
-            for r in body:
-                fp.write(json.dumps(r, ensure_ascii=False) + "\n")
+
+            if toolsrow: fp.write(json.dumps(toolsrow, ensure_ascii=False) + "\n")
+
+            for r in body: fp.write(json.dumps(r, ensure_ascii=False) + "\n")
         os.replace(tmp, path)  # 先写临时文件再换名：写到一半断电也不会留下半个会话
     finally:
         tmp.unlink(missing_ok=True)  # 换名成功后它已经不在；换名失败时别把半个文件留在原地
@@ -109,12 +103,15 @@ def rewrite(path, system: str, msgs: list[dict], head: int) -> None:
 
 def lines(path):
     """逐行解析成 (行号, 原文, 记录)；写盘被中断留下的半行跳过，并报一声是哪个文件第几行。"""
+    path = Path(path)
 
-    for i, raw in enumerate(Path(path).read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+    if not path.exists(): return  # rewrite / 重看可能赶在文件第一次写之前
+
+    for i, raw in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
         try:
             yield i, raw, json.loads(raw)
         except json.JSONDecodeError:
-            log(f"跳过坏行 {Path(path).name}:{i}")
+            log(f"跳过坏行 {path.name}:{i}")
 
 
 def load(path) -> tuple[dict, list[dict]]:
@@ -122,15 +119,13 @@ def load(path) -> tuple[dict, list[dict]]:
     path = Path(path)
     info, msgs = {}, []
 
-    if not path.exists():
-        return info, msgs
+    if not path.exists(): return info, msgs
 
     for n, _, r in lines(path):
         kind = r.get("type", "msg")
 
-        if kind == "meta":
-            info = r
-        elif r.get("role") == "tools":  # 发给模型的那份 tools[]（content 是 list）：不是对话，只给 --sessions 数个数、翻文件看当时有什么
+        if kind == "meta": info = r
+        elif r.get("role") == "tools":  # 发给模型的那份 tools[]：不是对话，只给 --sessions 数个数、翻文件看
             info["tools"] = r.get("content") or []
         elif kind != "msg":  # 只有 msg 算对话；meta 之外的记录留给翻文件的人
             continue
@@ -138,18 +133,31 @@ def load(path) -> tuple[dict, list[dict]]:
             log(f"跳过残行 {path.name}:{n}")
         elif archived(r):  # 已压缩的原文：这轮上下文里由摘要顶替
             continue
-        elif r["role"] == "system":  # 开局快照：提到 info 里给人看，不混进对话（实际用的提示词每轮重拼）
+        elif r["role"] == "system":  # 开局的 meta / system / tools：只给人看，不混进对话（提示词每轮重拼）
             info.setdefault("system", r["content"])
         else:
             msgs.append({k: r[k] for k in ("role", "content", "tool_calls", "tool_call_id", "name") if r.get(k) is not None})  # 值为 None 的键不写回：接口不认 null
     return info, msgs
 
 
-def find(sid: str):
-    """按完整 id 找会话文件：不收前缀，找不到就抛。"""
-    sid = sid.strip()
+def sessions_text() -> str:
+    """会话列表：id / 条数 / 工具 / model / 首句。终端和微信共用这一份格式。"""
+    files = sorted(config.SESSIONS.glob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
+    out = [f"{'id':<21} {'条数'}  {'工具'}  {'model':<18} 首句"]
+
+    for f in files[:config.get("limits.session_rows")]:
+        info, msgs = load(f)
+        first = next((m["content"] for m in msgs if m["role"] == "user"), "")
+        preview = " ".join(first.split())[:config.get("limits.preview_chars")]
+        tools = len(info["tools"]) if info.get("tools") else "-"  # 第三行 tools 行的条数；老会话没这行就显示 -
+        out.append(f"{f.stem:<21} {len(msgs):>4}  {str(tools):>4}  {info.get('model', '-'):<18} {preview}")
+    return "\n".join(out)
+
+
+def find(sid: str) -> tuple[Path | None, str]:
+    """按 id 找会话，返回 (文件, 打错时给人看的那句)。"""
+    sid = (sid or "").strip().removesuffix(".jsonl")  # 从 --sessions 连后缀一起复制来的也认
     p = config.SESSIONS / f"{sid}.jsonl"
 
-    if not re.fullmatch(r"\d{8}_\d{6}_\d+(_\d+)?", sid) or not p.exists():  # 带 / 或 .. 的 id 一律当不存在
-        raise FileNotFoundError(f"没有这个会话: {sid}，--sessions 看列表")
-    return p
+    if re.fullmatch(r"\d{8}_\d{6}_\d+(_\d+)?", sid) and p.exists(): return p, ""  # 带 / 或 .. 的 id 一律当不存在
+    return None, f"没有这个会话: {sid}，--sessions 看列表"

@@ -7,7 +7,7 @@ model:
   timeout: 300             # 单次请求超时（秒）
 
 agent:
-  max_steps: 25            # 一轮最多几步（每步都可能带回 9000 字符的工具结果）
+  max_steps: 100            # 一轮最多几步（每步都可能带回 9000 字符的工具结果）
   nudge_every: 10          # 每 10 个用户轮次挂一次记忆 / 技能提醒（按 user 条数算，不是步）
 
 context:
@@ -18,7 +18,7 @@ context:
   tail_share: 0.15         # 尾巴预算 = window × 这个比例（131072 × 0.15 = 19660 tok）
 
 approval:
-  mode: ask                  # 本会话第一次碰写 / MCP 工具时：ask=问人一次 / allow=直接放行 / deny=一律拒绝
+  mode: allow                  # 本会话第一次碰要审批的工具时（名单见 registry 的 approve 标签）：ask=问人一次 / allow=直接放行 / deny=一律拒绝
   noninteractive: deny       # 问不到人时放不放（管道接走的 chat）：deny=拒 / allow=放行；cron 和子代理只有读工具，微信把问题发到手机上
 
 limits:
@@ -34,8 +34,8 @@ limits:
   session_snippet_chars: 160 # session_search 命中片段宽度
   mcp_desc_chars: 512      # MCP 工具描述长度（每轮都发，4 个工具最坏约 2k 字符）
   skill_desc_chars: 80     # 新建技能时写进 frontmatter 的描述长度
-  memory_chars: 2200       # MEMORY.md 上限，超了在下轮问句后提醒模型压短
-  user_chars: 1375         # USER.md 上限，超了在下轮问句后提醒模型压短
-  skills: 3                # 技能个数上限，超了同样提醒模型删掉不用的
+  memory_chars: 5000       # MEMORY.md 上限，超了在下轮问句后提醒模型压短
+  user_chars: 5000         # USER.md 上限，超了在下轮问句后提醒模型压短
+  skills: 10                # 技能个数上限，超了同样提醒模型删掉不用的
   preview_chars: 60        # 会话列表预览、子任务标题的截断
   slide_chars: 500         # pptx 单页文本上限
