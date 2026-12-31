@@ -36,6 +36,6 @@ limits:
   skill_desc_chars: 80     # 新建技能时写进 frontmatter 的描述长度
   memory_chars: 5000       # MEMORY.md 上限，超了在下轮问句后提醒模型压短
   user_chars: 5000         # USER.md 上限，超了在下轮问句后提醒模型压短
-  skills: 10                # 技能个数上限，超了同样提醒模型删掉不用的
+  skills: 20                # 技能个数上限，超了同样提醒模型删掉不用的
   preview_chars: 60        # 会话列表预览、子任务标题的截断
   slide_chars: 500         # pptx 单页文本上限
